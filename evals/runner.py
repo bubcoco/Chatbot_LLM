@@ -18,6 +18,7 @@ from evals.models import EvalCase, load_cases
 from supportkit.bootstrap import open_runtime
 from supportkit.core.graph.state import SupportContext, thread_id_for
 from supportkit.core.graph.turn import run_turn
+from supportkit.core.tenancy.repositories import link_identity
 from supportkit.settings import get_settings
 
 EVAL_NOW = "2026-11-15T12:00:00+07:00"  # = seed ANCHOR, so runs are reproducible
@@ -61,7 +62,6 @@ async def _run_case(
         shop_id=case.shop_id,
         channel=case.customer_context.channel,
         channel_user_id=f"eval-{run_id}-{case.id}",
-        customer_id=case.customer_context.customer_id,
         now=EVAL_NOW,
     )
     start = time.perf_counter()
@@ -72,6 +72,9 @@ async def _run_case(
     try:
         runtime_cm = open_runtime(database_url, model_spec, model=model)
         runtime = await runtime_cm.__aenter__()
+        if case.customer_context.customer_id is not None:
+            async with runtime.pool.connection() as conn:
+                await link_identity(conn, ctx.user, case.customer_context.customer_id, "account")
         for turn in case.turns:
             if turn.restart_before:
                 old_cm, runtime_cm, runtime = runtime_cm, None, None
@@ -94,7 +97,21 @@ async def _run_case(
     finally:
         try:
             if runtime is not None:
-                await runtime.checkpointer.adelete_thread(thread_id_for(ctx))
+                try:
+                    async with runtime.pool.connection() as conn:
+                        for table in ("customer_identities", "verification_failures"):
+                            await conn.execute(
+                                f"DELETE FROM {table} "
+                                "WHERE shop_id = %s AND channel = %s AND channel_user_id = %s",
+                                (ctx.shop_id, ctx.channel, ctx.channel_user_id),
+                            )
+                        # The runner takes no conversation lock, so this is normally a no-op.
+                        await conn.execute(
+                            "DELETE FROM conversations WHERE shop_id = %s AND thread_id = %s",
+                            (ctx.shop_id, thread_id_for(ctx)),
+                        )
+                finally:
+                    await runtime.checkpointer.adelete_thread(thread_id_for(ctx))
         finally:
             if runtime_cm is not None:
                 await runtime_cm.__aexit__(None, None, None)

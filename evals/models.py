@@ -45,6 +45,8 @@ class Turn(_Model):
 
 
 class CustomerContext(_Model):
+    # not None = the runner pre-links this customer to the eval channel user with an account-level
+    # grant (server-side, like the demo pre-verify flag); None = the conversation starts unverified.
     customer_id: str | None
     channel: Literal["line", "web"] = "web"
 

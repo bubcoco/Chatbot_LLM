@@ -25,6 +25,8 @@ TABLE_ORDER = ("customers", "products", "orders", "order_items", "shipments")
 
 # Children before parents.
 DELETE_ORDER = (
+    "verification_failures",
+    "conversations",
     "refund_requests",
     "shipments",
     "order_items",

@@ -15,7 +15,11 @@ def make_agent_node(
 ) -> Callable[[SupportState, Runtime[SupportContext]], Awaitable[dict]]:
     async def agent(state: SupportState, runtime: Runtime[SupportContext]) -> dict:
         response = await model_with_tools.ainvoke(
-            [SystemMessage(build_system_prompt(runtime.context)), *state["messages"]]
+            [SystemMessage(build_system_prompt(
+                    runtime.context,
+                    verified_orders=state.get("verified_order_scopes") or [],
+                    account_verified=state.get("verified_customer_id") is not None,
+                )), *state["messages"]]
         )
         meta = response.usage_metadata or {}
         entry = {

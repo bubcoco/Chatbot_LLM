@@ -69,26 +69,28 @@ def build_order_tools(pool: AsyncConnectionPool) -> list[BaseTool]:
 
     @tool
     async def get_order_status(order_no: str, runtime: ToolRuntime[SupportContext]) -> str:
-        """Look up the current status and shipment tracking of ONE order that belongs to the customer
-        you are talking to. Use it whenever the customer asks about an order and gives an order number.
-        Returns JSON. If "found" is false, no such order exists for this customer: do not guess or
-        invent any detail, and ask the customer to check the number.
+        """Look up the current status and shipment tracking of ONE order that the customer you are
+        talking to has verified. Use it whenever the customer asks about an order and gives an order
+        number. Returns JSON. If "found" is false, that order is not among this customer's verified
+        orders: do not guess or invent any detail.
 
         Args:
             order_no: The order number exactly as the customer wrote it, e.g. "BC-1042".
         """
-        tenant = runtime.context.tenant
+        user = runtime.context.user
+        scopes = list(runtime.state.get("verified_order_scopes") or [])
         normalized = normalize_order_no(order_no)
         if normalized is None:
-            logger.info("order_lookup shop_id=%s found=%s", tenant.shop_id, False)
+            logger.info("order_lookup shop_id=%s found=%s", user.shop_id, False)
             return _not_found(order_no)
         try:
             async with pool.connection() as conn:
-                record = await repositories.get_order_status(conn, tenant, normalized)
-        except psycopg.Error:
-            logger.exception("get_order_status failed")
+                record = await repositories.get_order_status(conn, user, normalized, scopes)
+        except psycopg.Error as exc:
+            # Type only: Postgres error text/DETAIL can carry key values (customer ids, order numbers).
+            logger.error("get_order_status failed: %s", type(exc).__name__)
             return _UNAVAILABLE
-        logger.info("order_lookup shop_id=%s found=%s", tenant.shop_id, record is not None)
+        logger.info("order_lookup shop_id=%s found=%s", user.shop_id, record is not None)
         if record is None:
             return _not_found(order_no)
         return _found(record)

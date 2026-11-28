@@ -5,6 +5,9 @@ from dataclasses import dataclass
 
 import pytest
 
+from supportkit.core.graph.state import SupportContext
+from supportkit.core.tenancy.repositories import link_identity
+
 
 @dataclass(frozen=True)
 class TwoShops:
@@ -35,11 +38,16 @@ async def two_shops(pool):
     synced = "2026-11-15 12:00+07"
     async with pool.connection() as conn:
         try:
-            for shop, cust in ((shop_a, "C-1"), (shop_a, "C-2"), (shop_b, "C-1")):
+            phones = (
+                (shop_a, "C-1", "0812345678"),
+                (shop_a, "C-2", "+66 82 345 6789"),
+                (shop_b, "C-1", "091-555-0201"),
+            )
+            for shop, cust, phone in phones:
                 await conn.execute(
                     "INSERT INTO customers (shop_id, customer_id, full_name, phone) "
                     "VALUES (%s, %s, %s, %s)",
-                    (shop, cust, f"Name {cust}", "0800000000"),
+                    (shop, cust, f"Name {cust}", phone),
                 )
             for shop in shops:
                 await conn.execute(
@@ -74,5 +82,27 @@ async def two_shops(pool):
                 await conn.execute(_SHIPMENT_SQL, row)
             yield TwoShops(shop_a, shop_b)
         finally:
-            for table in ("shipments", "order_items", "orders", "products", "customers"):
+            await conn.execute("DELETE FROM conversations WHERE shop_id = ANY(%s)", (shops,))
+            for table in (
+                "verification_failures",
+                "customer_identities",
+                "shipments",
+                "order_items",
+                "orders",
+                "products",
+                "customers",
+            ):
                 await conn.execute(f"DELETE FROM {table} WHERE shop_id = ANY(%s)", (shops,))
+
+
+@pytest.fixture
+def linked(pool):
+    async def _link(shop: str, customer: str | None, grant: str = "account") -> SupportContext:
+        """New channel user `u-<8 hex>` in `shop`; linked to `customer` with `grant` unless None."""
+        ctx = SupportContext(shop, "web", f"u-{uuid.uuid4().hex[:8]}", "2026-11-15T12:00:00+07:00")
+        if customer is not None:
+            async with pool.connection() as conn:
+                await link_identity(conn, ctx.user, customer, grant)  # type: ignore[arg-type]
+        return ctx
+
+    return _link

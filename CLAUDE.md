@@ -29,6 +29,7 @@ The main session is the **orchestrator**. It routes work to project subagents (`
 
 ## Commands (Windows, repo root)
 - Tests: `$env:LANGGRAPH_STRICT_MSGPACK='true'; .\.venv\Scripts\python.exe -m pytest -q`
+- Coverage gate: `.\.venv\Scripts\python.exe -m pytest -q tests/test_thai_text.py --cov=supportkit.core.thai_text --cov-branch --cov-fail-under=100`
 - Lint: `.\.venv\Scripts\ruff.exe check src tests db seed evals ui`
 - DB: `docker compose up -d db`, then `.\.venv\Scripts\supportkit.exe migrate`, then `.\.venv\Scripts\supportkit.exe db-status`
 - Seed: `.\.venv\Scripts\supportkit.exe seed`

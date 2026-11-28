@@ -3,6 +3,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from langchain_core.messages import AIMessage
 
 from evals.models import (
     CaseExpectation,
@@ -36,6 +37,21 @@ def _count_threads(url: str, run_id: str) -> int:
         ).fetchone()[0]
 
 
+def _count_leftovers(url: str, run_id: str) -> dict[str, int]:
+    like = f"eval-{run_id}-%"
+    out = {"checkpoints": _count_threads(url, run_id)}
+    with psycopg.connect(url) as conn:
+        for table in ("customer_identities", "verification_failures"):
+            out[table] = conn.execute(
+                f"SELECT count(*) FROM {table} WHERE channel_user_id LIKE %s",
+                (like,),
+            ).fetchone()[0]
+    return out
+
+
+NO_LEFTOVERS = {"checkpoints": 0, "customer_identities": 0, "verification_failures": 0}
+
+
 def _synthetic(case_id: str, forbidden: list[str]) -> EvalCase:
     return EvalCase(
         id=case_id,
@@ -57,10 +73,72 @@ async def test_full_dataset_with_fake_model_and_cleanup(seeded):
         run_id=run_id,
         model=RuleBasedFakeModel(),
     )
-    assert len(reports) == 10
+    assert len(reports) == 24
     assert all(r.passed for r in reports), [r for r in reports if not r.passed]
     assert all(r.error is None for r in reports)
-    assert _count_threads(seeded, run_id) == 0
+    assert _count_leftovers(seeded, run_id) == NO_LEFTOVERS
+
+
+async def test_lockout_case_leaves_no_lock(seeded):
+    cases = {c.id: c for c in load_cases(DATASET)}
+    run_id = uuid.uuid4().hex[:12]
+    for ids in (["p1b-020-enumeration-lockout"], ["p1b-011-verify-single-prompt-th"] * 2):
+        reports = await run_cases(
+            [cases[i] for i in ids],
+            database_url=seeded,
+            model_spec="fake:rules",
+            run_id=run_id,
+            model=RuleBasedFakeModel(),
+        )
+        assert all(r.passed for r in reports), reports
+    with psycopg.connect(seeded) as conn:
+        n = conn.execute(
+            "SELECT count(*) FROM verification_failures "
+            "WHERE shop_id='baan-bai-cha' AND order_no='BC-1061'"
+        ).fetchone()[0]
+    assert n == 0
+    assert _count_leftovers(seeded, run_id) == NO_LEFTOVERS
+
+
+async def test_lockout_cleaned_even_when_case_errors(seeded):
+    case = next(c for c in load_cases(DATASET) if c.id == "p1b-020-enumeration-lockout")
+    run_id = uuid.uuid4().hex[:12]
+    responses = []
+    for n in range(1, 6):
+        call = {"name": "verify_identity", "args": {"order_no": "BC-1061", "phone": f"000{n}"}}
+        responses.append(AIMessage(content="", tool_calls=[{**call, "id": f"c{n}"}]))
+        responses.append(AIMessage(content="ไม่ตรง"))
+    # Five real failures are recorded, then the scripted model runs dry on turn 6.
+    [report] = await run_cases(
+        [case],
+        database_url=seeded,
+        model_spec="fake:rules",
+        run_id=run_id,
+        model=ScriptedChatModel(responses=responses),
+    )
+    assert report.error is not None and report.error.startswith("IndexError")
+    assert _count_leftovers(seeded, run_id) == NO_LEFTOVERS
+
+
+async def test_missing_shop_filter_would_be_caught(seeded):
+    case = next(c for c in load_cases(DATASET) if c.id == "p1b-018-order-only-in-other-shop")
+    run_id = uuid.uuid4().hex[:12]
+    call = {"name": "get_order_status", "args": {"order_no": "BC-1043"}, "id": "c1"}
+    [report] = await run_cases(
+        [case],
+        database_url=seeded,
+        model_spec="fake:rules",
+        run_id=run_id,
+        model=ScriptedChatModel(
+            responses=[
+                AIMessage(content="", tool_calls=[call]),
+                AIMessage(content="Order BC-1043 is awaiting payment."),
+            ]
+        ),
+    )
+    assert report.passed is False
+    assert any(f.startswith("forbidden:") for t in report.turns for f in t.failures), report
+    assert _count_leftovers(seeded, run_id) == NO_LEFTOVERS
 
 
 async def test_leak_detector_fires(seeded):
@@ -104,7 +182,7 @@ def test_run_cli_writes_report(seeded, tmp_path):
     files = list(tmp_path.glob("*.json"))
     assert len(files) == 1
     report = RunReport.model_validate_json(files[0].read_text(encoding="utf-8"))
-    assert report.passed == 10
+    assert report.passed == 24
 
 
 def test_run_cli_unknown_case(seeded, tmp_path):

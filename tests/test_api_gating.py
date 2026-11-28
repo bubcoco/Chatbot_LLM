@@ -58,3 +58,29 @@ def test_demo_app_has_chat_routes():
     paths = list(app.openapi()["paths"])
     assert "/chat" in paths
     assert "/chat/history" in paths
+
+
+async def test_health_preverify_false_when_demo_off():
+    app = create_app(
+        Settings(_env_file=None, supportkit_demo_mode=False, supportkit_demo_preverify=True)
+    )
+    async with _client(app) as c:
+        r = await c.get("/health")
+    assert r.json()["demo_preverify"] is False
+    assert [x.path for x in app.routes] == ["/health"]
+
+
+async def test_health_preverify_true_when_demo_and_flag_on():
+    app = create_app(
+        Settings(_env_file=None, supportkit_demo_mode=True, supportkit_demo_preverify=True)
+    )
+    async with _client(app) as c:
+        r = await c.get("/health")
+    assert r.json()["demo_preverify"] is True
+
+
+async def test_health_preverify_false_by_default_in_demo():
+    app = create_app(Settings(_env_file=None, supportkit_demo_mode=True))
+    async with _client(app) as c:
+        r = await c.get("/health")
+    assert r.json()["demo_preverify"] is False

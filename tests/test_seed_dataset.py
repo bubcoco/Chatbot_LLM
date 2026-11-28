@@ -5,8 +5,33 @@ from decimal import Decimal
 
 import pytest
 
-from seed.golden import DEMO_SHOP_ID, SECOND_SHOP_ID, SEED_SHOP_IDS
+from seed.golden import (
+    BANGKOK,
+    DEMO_SHOP_ID,
+    GOLDEN_RAW_SHEET_ROWS,
+    SECOND_SHOP_ID,
+    SEED_SHOP_IDS,
+)
 from seed.load import TABLE_ORDER, build_dataset
+from supportkit.core.thai_text import (
+    normalize_order_no,
+    normalize_phone,
+    parse_thai_date,
+    phone_last4,
+)
+
+# shop_id, customer_id, phone as stored, normalized, last 4
+GOLDEN_PHONES = [
+    (DEMO_SHOP_ID, "C-0001", "0812345678", "0812345678", "5678"),
+    (DEMO_SHOP_ID, "C-0002", "823456789", "0823456789", "6789"),
+    (DEMO_SHOP_ID, "C-0003", "+66834567890", "0834567890", "7890"),
+    (DEMO_SHOP_ID, "C-0004", "084-555-0104", "0845550104", "0104"),
+    (DEMO_SHOP_ID, "C-0005", "084-555-0104", "0845550104", "0104"),
+    (DEMO_SHOP_ID, "C-0006", "๐๘๖๕๕๕๐๑๐๖", "0865550106", "0106"),
+    (DEMO_SHOP_ID, "C-0007", "+66 87 555 0107", "0875550107", "0107"),
+    (SECOND_SHOP_ID, "C-0001", "091-555-0201", "0915550201", "0201"),
+    (SECOND_SHOP_ID, "C-0002", "092-555-0202", "0925550202", "0202"),
+]
 
 
 @pytest.fixture(scope="module")
@@ -132,10 +157,58 @@ def test_shared_phone_for_c0004_and_c0005(dataset):
     assert phones["C-0004"] == phones["C-0005"]
 
 
-def test_every_phone_has_the_fake_format(dataset):
+def _customer_phone(dataset, shop_id, customer_id):
+    (customer,) = [
+        c for c in _rows(dataset, "customers", shop_id) if c["customer_id"] == customer_id
+    ]
+    return customer["phone"]
+
+
+def test_golden_phones_exact(dataset):
+    for shop_id, customer_id, phone, _normalized, _last4 in GOLDEN_PHONES:
+        assert _customer_phone(dataset, shop_id, customer_id) == phone, (shop_id, customer_id)
+
+
+def test_golden_phones_normalize(dataset):
+    for shop_id, customer_id, _phone, normalized, last4 in GOLDEN_PHONES:
+        phone = _customer_phone(dataset, shop_id, customer_id)
+        assert normalize_phone(phone) == normalized, (shop_id, customer_id)
+        assert phone_last4(phone) == last4, (shop_id, customer_id)
+
+
+def test_demo_anchor_phone(dataset):
+    assert _customer_phone(dataset, DEMO_SHOP_ID, "C-0001") == "0812345678"
+    assert phone_last4(_customer_phone(dataset, SECOND_SHOP_ID, "C-0001")) != "5678"
+
+
+def test_bulk_phones_keep_fake_format(dataset):
     pattern = re.compile(r"^0\d{2}-555-\d{4}$")
     for customer in dataset["customers"]:
-        assert pattern.match(customer["phone"]), customer
+        if customer["customer_id"].startswith("C-1"):
+            assert pattern.match(customer["phone"]), customer
+
+
+def test_every_phone_is_normalizable(dataset):
+    for customer in dataset["customers"]:
+        assert normalize_phone(customer["phone"]) is not None, customer
+
+
+def test_every_order_no_round_trips(dataset):
+    for order in dataset["orders"]:
+        assert normalize_order_no(order["order_no"]) == order["order_no"], order
+
+
+def test_raw_sheet_rows_normalize_to_golden(dataset):
+    for row in GOLDEN_RAW_SHEET_ROWS:
+        order_no = normalize_order_no(row["order_no"])
+        (order,) = [
+            o
+            for o in _rows(dataset, "orders", DEMO_SHOP_ID)
+            if o["order_no"] == order_no
+        ]
+        customer_phone = _customer_phone(dataset, DEMO_SHOP_ID, order["customer_id"])
+        assert normalize_phone(row["customer_phone"]) == normalize_phone(customer_phone), row
+        assert parse_thai_date(row["ordered_at"]) == order["ordered_at"].astimezone(BANGKOK).date(), row
 
 
 def test_no_bulk_order_uses_a_golden_customer(dataset):

@@ -16,7 +16,7 @@ def make_stub_tool(seen: list):
     @tool
     async def get_order_status(order_no: str, runtime: ToolRuntime[SupportContext]) -> str:
         """Stub."""
-        seen.append((runtime.context.shop_id, runtime.context.customer_id, order_no))
+        seen.append((runtime.context.shop_id, order_no))
         return json.dumps(
             {
                 "found": True,
@@ -51,16 +51,14 @@ async def _count(pool, thread_id: str) -> int:
 
 
 async def test_restart_keeps_history(pool, database_url):
-    ctx = SupportContext(
-        "t-graph", "web", f"u-{uuid4().hex[:8]}", "C-1", "2026-11-15T12:00:00+07:00"
-    )
+    ctx = SupportContext("t-graph", "web", f"u-{uuid4().hex[:8]}", "2026-11-15T12:00:00+07:00")
     saver_a = AsyncPostgresSaver(pool)
     seen_a: list = []
     graph_a = build_support_graph(
         RuleBasedFakeModel(), [make_stub_tool(seen_a)], saver_a, model_name="test-model"
     )
     r1 = await run_turn(graph_a, ctx, "ออเดอร์ BC-1042 ถึงไหนแล้วคะ")
-    assert seen_a == [("t-graph", "C-1", "BC-1042")]
+    assert seen_a == [("t-graph", "BC-1042")]
     try:
         assert await _count(pool, r1.thread_id) > 0
         async with create_pool(database_url, max_size=2) as pool_b:

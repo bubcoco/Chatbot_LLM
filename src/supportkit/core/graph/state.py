@@ -1,6 +1,5 @@
 """Graph context and state (PLAN.md 2.7)."""
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal, TypedDict
@@ -9,33 +8,34 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
-from supportkit.core.tenancy.context import TenantContext
+from supportkit.core.tenancy.context import CHANNEL_USER_ID_RE, ChannelUser
 
-CHANNEL_USER_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")  # no ":" -> thread_id is unambiguous
+__all__ = [
+    "CHANNEL_USER_ID_RE",
+    "SupportContext",
+    "SupportState",
+    "add_order_scopes",
+    "bangkok_now",
+    "replace_value",
+    "thread_id_for",
+]
 
 
 @dataclass(frozen=True)
 class SupportContext:
-    """Server-supplied only, never checkpointed."""
+    """Server-supplied only, never checkpointed. Carries no customer identity."""
 
     shop_id: str
     channel: Literal["line", "web"]
     channel_user_id: str
-    customer_id: str | None  # None = identity not verified
     now: str  # ISO datetime, Asia/Bangkok
 
     def __post_init__(self) -> None:
-        TenantContext(self.shop_id, self.customer_id)  # validates both ids
-        if self.channel not in ("line", "web"):
-            raise ValueError(f"invalid channel: {self.channel!r}")
-        if not isinstance(self.channel_user_id, str) or not CHANNEL_USER_ID_RE.fullmatch(
-            self.channel_user_id
-        ):
-            raise ValueError(f"invalid channel_user_id: {self.channel_user_id!r}")
+        ChannelUser(self.shop_id, self.channel, self.channel_user_id)  # validates all three
 
     @property
-    def tenant(self) -> TenantContext:
-        return TenantContext(self.shop_id, self.customer_id)
+    def user(self) -> ChannelUser:
+        return ChannelUser(self.shop_id, self.channel, self.channel_user_id)
 
 
 def thread_id_for(ctx: SupportContext) -> str:
@@ -46,9 +46,26 @@ def bangkok_now() -> str:
     return datetime.now(ZoneInfo("Asia/Bangkok")).isoformat(timespec="seconds")
 
 
+def replace_value(current: str | None, update: str | None) -> str | None:
+    """Reducer: last write wins (lets parallel tool calls write the key in one step)."""
+    return update
+
+
+def add_order_scopes(current: list[str] | None, update: list[str]) -> list[str]:
+    """Reducer: append the order numbers not already present, keeping order. Never removes."""
+    merged = list(current or [])
+    for order_no in update:
+        if order_no not in merged:
+            merged.append(order_no)
+    return merged
+
+
 class SupportState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     summary: str  # summary of older, removed messages
+    # --- identity cache: written only by prepare and verify_identity ---
+    verified_customer_id: Annotated[str | None, replace_value]
+    verified_order_scopes: Annotated[list[str], add_order_scopes]
     # --- per-turn fields (reset in prepare) ---
     turn_id: str
     language: Literal["th", "en"]

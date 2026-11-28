@@ -150,13 +150,13 @@ DEMO = DEMO_SHOP_ID
 SECOND = SECOND_SHOP_ID
 
 GOLDEN_CUSTOMERS = [
-    make_customer(DEMO, "C-0001", "สมหญิง ใจดี", "081-555-0101", "somying@example.com", _at(9, 1, 9, 0)),
-    make_customer(DEMO, "C-0002", "อนันต์ ศรีสุข", "082-555-0102", None, _at(9, 1, 9, 0)),
-    make_customer(DEMO, "C-0003", "พิมพ์ชนก แก้วมณี", "083-555-0103", None, _at(9, 1, 9, 0)),
+    make_customer(DEMO, "C-0001", "สมหญิง ใจดี", "0812345678", "somying@example.com", _at(9, 1, 9, 0)),
+    make_customer(DEMO, "C-0002", "อนันต์ ศรีสุข", "823456789", None, _at(9, 1, 9, 0)),
+    make_customer(DEMO, "C-0003", "พิมพ์ชนก แก้วมณี", "+66834567890", None, _at(9, 1, 9, 0)),
     make_customer(DEMO, "C-0004", "วิชัย ทองดี", "084-555-0104", None, _at(9, 1, 9, 0)),
     make_customer(DEMO, "C-0005", "มาลี ทองดี", "084-555-0104", None, _at(9, 1, 9, 0)),
-    make_customer(DEMO, "C-0006", "ธนพล รุ่งเรือง", "086-555-0106", None, _at(9, 1, 9, 0)),
-    make_customer(DEMO, "C-0007", "Emma Wilson", "087-555-0107", "emma@example.com", _at(9, 1, 9, 0)),
+    make_customer(DEMO, "C-0006", "ธนพล รุ่งเรือง", "๐๘๖๕๕๕๐๑๐๖", None, _at(9, 1, 9, 0)),
+    make_customer(DEMO, "C-0007", "Emma Wilson", "+66 87 555 0107", "emma@example.com", _at(9, 1, 9, 0)),
     make_customer(SECOND, "C-0001", "ปรีชา มั่นคง", "091-555-0201", None, _at(9, 1, 9, 0)),
     make_customer(SECOND, "C-0002", "Sarah Chen", "092-555-0202", "sarah@example.com", _at(9, 1, 9, 0)),
 ]
@@ -253,3 +253,13 @@ GOLDEN_SHIPMENTS = [
     make_shipment(SECOND, "BC-1050", "Flash Express", "TH26119950B", "in_transit",
                   _at(11, 13, 11, 0), date(2026, 11, 16), None),
 ]
+
+# Rows as a Google Sheet would deliver them (Phase 2 sync input). Each must normalize, via
+# supportkit.core.thai_text, to the golden baan-bai-cha order with the same order number.
+GOLDEN_RAW_SHEET_ROWS = [
+    {"order_no": "bc 1042", "customer_phone": "812345678", "ordered_at": "12/11/2569"},
+    {"order_no": "BC1043", "customer_phone": "๐๘๑๒๓๔๕๖๗๘", "ordered_at": "๑๔ พ.ย. ๒๕๖๙"},
+    {"order_no": "#bc-1050", "customer_phone": "+66 82 345 6789", "ordered_at": "4 พฤศจิกายน พ.ศ. 2569"},
+    {"order_no": "BC-1091", "customer_phone": "087-555-0107", "ordered_at": "2026-11-13"},
+]
+

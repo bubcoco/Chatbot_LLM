@@ -158,3 +158,47 @@ categories).
 - Identity policy is process-wide (env), not per shop, until the Phase 2 config loader.
 - A provider error mid-turn still leaves a human message without a reply (unchanged from Phase 1).
 - CI still cannot be proven green until the repository exists on GitHub.
+
+## Wave 2 review notes (orchestrator, 2026-11-27)
+- Approved: 03 seed, 04 lock, 05 fake model. 395 tests pass, eval 10/10, no leftover threads, conversations rows or advisory locks.
+- Accepted deviation in `conversation_lock`: an interrupted unlock closes the connection instead of returning it to the pool.
+- Fixed: `test_serve_smoke` now deletes the `conversations` row the lock creates.
+- Carry-over (spec 06/07, real model): `detect_language` on a digits-only message such as `"5678"` or `"0812345678"` returns `en`, so a Thai conversation can flip to English when the customer sends only a phone number. `prepare`/the prompt should keep the previous turn's language when the latest message has no letters. The fake model has the same behaviour (spec 05 test row 5d); no Phase 1b eval case hits it.
+- Fake-model extractor stays narrower than `thai_text` (no `BC 1042` with a space), as spec 05 says. p1b-014 uses `bc1042` (no space), which it handles.
+
+## Wave 3 review notes (orchestrator on Opus, 2026-11-27)
+- Approved: 06 identity state. 421 tests pass, eval 10/10, no leftover threads, links, conversations rows or locks.
+- Verified: one SQL statement per order read, filtered on `shop_id`, the link to this channel user, and (`grant_scope = 'account'` or order in verified scopes). `prepare` re-derives identity every turn, does not catch DB errors, and never falls back to stored state. No `context.customer_id` / `.tenant` left under `core/graph` or `core/tools`. Logs carry only `shop_id` and `found`.
+- Accepted deviation: `test_serve_smoke` also deletes the `customer_identities` row the demo header now creates.
+- For spec 07: `link_identity` sets `is_primary` with a `NOT EXISTS` subquery, so two concurrent first links for one channel user can both try `is_primary = true`; the loser hits `customer_identities_one_primary_idx` (IntegrityError → 502). Serialised by the conversation lock in `/chat` for the same thread; `demo_context` runs before the lock. Either catch the unique violation and retry with `is_primary = false`, or accept for v1 and document.
+- For spec 07: digits-only language carry-over still open (spec 06 had no language rule). Fix in `prepare`: keep `state["language"]` when the latest message has no letters.
+
+## Wave 4 review notes (orchestrator on Opus, 2026-11-27)
+- Approved: 07 verify_identity. 480 tests pass, eval 10/10, no leftovers. Live server check (unverified demo user): the single prompt `ออเดอร์ BC-1042 เบอร์ 0812345678` verifies and answers in one turn; BC-1043 of the same customer stays closed; a wrong phone is refused; the demo shop's phone opens nothing in `shop-b`.
+- Verified: args are `order_no` + `phone` only; constant-time compare; one failure payload for wrong phone / unknown order / other shop; failures stored with normalized order number only (no phone); both counts filter on `shop_id`; failure insert commits.
+- `too_many_attempts` is a distinct payload, as spec 07 defines. It reveals no order existence (failures against non-existent order numbers count too).
+- Applied in the wave 3 notes: `link_identity` retries once with `is_primary = false` on the one-primary index violation (savepoint), with a deterministic race test; `prepare` keeps the previous language for a message with no letters.
+- Orchestrator fixes: `get_order_status`, `verify_identity` and `api/chat.py` now log the exception type only, no traceback text (Postgres DETAIL and exception messages can carry customer ids or customer text). `test_second_waits_for_first` made deterministic with an Event (was a 50 ms sleep race; failed once on Windows).
+- Known limit kept: the per-order failure count is not atomic across concurrent verifiers (can overshoot by the number of concurrent attempts).
+
+## Wave 5 review notes (orchestrator on Opus, 2026-11-28)
+- Approved: 08 demo API/UI, 09 evals. 509 tests pass (3 identical full runs before the UI fix, then green), `eval --require-all` 24/24 twice in a row (security 14/14, tool_selection 2/2), no leftovers. Live server: single prompt verifies and answers as a guest; scope does not widen; wrong phone refused; demo phone opens nothing in `shop-b`.
+- Verified (08): the customer header is refused with 400 `demo_preverify_disabled` unless `SUPPORTKIT_DEMO_PREVERIFY` is on, checked after format validation and before any DB access; `/health` reports `demo_preverify`; demo-off still exposes only `/health`.
+- Verified (09): all 14 new cases pass with no fake/prompt/tool changes; the runner deletes the case's identities, verification failures and conversations even on error, so a lockout in one case cannot block a later one (tested).
+- Orchestrator fix: `tests/test_ui_demo_chat.py` uses `AppTest.from_file(..., default_timeout=15)`. The new demo-data table loads pandas on first render (~3.7 s on Windows), over Streamlit's 3 s default; this failed every full run.
+- Note: the suite now takes ~100 s (was ~57 s); the two full-dataset eval tests account for ~33 s of it.
+
+## Wave 6 review notes (orchestrator on Opus, 2026-11-28)
+- Approved: 10 docs. Orchestrator fixes in `README.md`: eval comment 10 → 24 cases; the coverage command in the bash block uses `uv run pytest`; header now says Phase 1b.
+
+## Phase 1b verdict (orchestrator on Opus, 2026-11-28): PASS WITH NOTES
+The evaluator (Fable) was unavailable (needs usage credits), so the end-of-phase review was done by the orchestrator on Opus.
+
+- Step 0: migrate, seed, ruff clean, 509 passed / 0 skipped, `thai_text` 100% line+branch, `eval --require-all` 24/24 (security 14/14).
+- Steps A–Q: scripted against a real `supportkit serve` (fake model), 30/30 checks pass, including restart persistence (C), concurrent same-session turns with strict user/assistant alternation (N), per-order lockout across conversations (M), and the database checks (order links from B–L with one non-primary from the shared-phone step, 5 failures for `BC-1061`, an account link from P, 0 advisory locks while idle). A, B, P and Q were also checked by hand in the Streamlit page in the browser. Everything created was removed afterwards and `supportkit seed` re-run; no leftovers.
+- Invariant review: the order query requires `shop_id`, a link from the context's channel user to the order's customer, and (`account` grant OR order in the verified scopes); tools take no tenant ids; only `prepare` and `verify_identity` write `verified_*`; `demo_identity` is imported only by `api/chat.py`.
+- Notes / Phase 2 carry-overs:
+  1. `TenantContext` (with `customer_id`) survives only for the demo pre-verify `customer_exists` check; fold it into `ChannelUser` + a plain argument.
+  2. The per-order failure count is not atomic across concurrent verifiers.
+  3. Fake model: digits-only messages detect as English for language; its extractor does not accept `BC 1042` (with a space), although `normalize_order_no` and the README do.
+  4. Not run: the optional real-model pass (needs an API key and model id), the LINE OA test (Phase 3), CI on GitHub (repo not pushed).

@@ -23,8 +23,10 @@ def _free_port() -> int:
 def test_serve_chat_against_seed(database_url):
     with psycopg.connect(database_url, connect_timeout=2) as conn:
         row = conn.execute(
-            "SELECT 1 FROM orders WHERE shop_id = 'baan-bai-cha' AND customer_id = 'C-0001' "
-            "AND order_no = 'BC-1042'"
+            "SELECT 1 FROM orders o JOIN customers c "
+            "ON c.shop_id = o.shop_id AND c.customer_id = o.customer_id "
+            "WHERE o.shop_id = 'baan-bai-cha' AND o.customer_id = 'C-0001' "
+            "AND o.order_no = 'BC-1042' AND c.phone = '0812345678'"
         ).fetchone()
     if row is None:
         pytest.skip("baan-bai-cha seed rows absent")
@@ -63,13 +65,12 @@ def test_serve_chat_against_seed(database_url):
 
         headers = {
             "X-Demo-Shop-Id": "baan-bai-cha",
-            "X-Demo-Customer-Id": "C-0001",
             "X-Demo-Session": session,
         }
         r = httpx.post(
             f"{base}/chat",
             headers=headers,
-            json={"message": "Where is order BC-1042?"},
+            json={"message": "ออเดอร์ BC-1042 เบอร์ 0812345678"},
             timeout=30,
         )
         assert r.status_code == 200, r.text
@@ -83,6 +84,18 @@ def test_serve_chat_against_seed(database_url):
             proc.wait()
         # Clean up the demo thread this smoke test created; a failure here should surface.
         with psycopg.connect(database_url, connect_timeout=2, autocommit=True) as conn:
-            tid = f"baan-bai-cha:web:demo-C-0001-{session}"
+            tid = f"baan-bai-cha:web:demo-guest-{session}"
             for t in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
                 conn.execute(f"DELETE FROM {t} WHERE thread_id = %s", (tid,))
+            # The conversation lock upserts a conversations row per turn (spec 1b-04).
+            conn.execute(
+                "DELETE FROM conversations WHERE shop_id = 'baan-bai-cha' AND thread_id = %s",
+                (tid,),
+            )
+            # A successful verification creates an identity link; failures are counted per user.
+            for table in ("customer_identities", "verification_failures"):
+                conn.execute(
+                    f"DELETE FROM {table} WHERE shop_id = 'baan-bai-cha' "
+                    "AND channel = 'web' AND channel_user_id = %s",
+                    (f"demo-guest-{session}",),
+                )

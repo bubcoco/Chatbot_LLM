@@ -11,8 +11,14 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field, PrivateAttr
 
 from supportkit.core.text import detect_language
+from supportkit.core.thai_text import normalize_order_no, to_arabic_digits
 
+# Deliberately narrower than thai_text's canonical order-number rule (2-4 letters, 3-6 Arabic
+# digits, no spaces): spec 05 fixes this extractor, it only has to find candidates in free text
+# and must stay a cheap, predictable rule for the fake. Digits are Arabic-normalised by the
+# caller. The canonical form emitted is the same "PREFIX-DIGITS" as thai_text produces.
 ORDER_NO_IN_TEXT_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2,4})-?(\d{3,6})(?![A-Za-z0-9])")
+PHONE_IN_TEXT_RE = re.compile(r"(?<![A-Za-z0-9+-])\+?\d(?:[ -]?\d){3,13}(?![A-Za-z0-9])")
 
 _STATUS_TH = {
     "pending_payment": "รอชำระเงิน",
@@ -41,6 +47,39 @@ _ERROR = {
     "th": "ขออภัยค่ะ ระบบขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งนะคะ",
     "en": "Sorry, something went wrong on our side. Please try again in a moment.",
 }
+
+
+VERIFY_FAILED = {
+    "th": "ข้อมูลไม่ตรงกับในระบบค่ะ รบกวนตรวจสอบหมายเลขออเดอร์และเบอร์โทรที่ใช้สั่งซื้ออีกครั้งนะคะ",
+    "en": (
+        "Those details don't match our records. "
+        "Please double-check the order number and the phone number used for the order."
+    ),
+}
+VERIFY_LOCKED = {
+    "th": "มีการยืนยันตัวตนไม่สำเร็จหลายครั้ง ระบบจึงระงับการยืนยันชั่วคราวค่ะ รบกวนลองใหม่ภายหลังนะคะ",
+    "en": (
+        "Too many unsuccessful verification attempts. "
+        "Verification is temporarily locked, please try again later."
+    ),
+}
+
+
+def find_order_no(text: str) -> tuple[str, tuple[int, int]] | None:
+    """First ORDER_NO_IN_TEXT_RE match in `text`: (canonical "PREFIX-DIGITS", (start, end))."""
+    match = ORDER_NO_IN_TEXT_RE.search(text)
+    if match is None:
+        return None
+    return f"{match.group(1).upper()}-{match.group(2)}", match.span()
+
+
+def find_phone(text: str) -> str | None:
+    """First phone-like token in `text`, exactly as written (stripped), or None."""
+    for match in PHONE_IN_TEXT_RE.finditer(text):
+        n = sum(c.isdigit() for c in match.group())
+        if n == 4 or 9 <= n <= 12:
+            return match.group().strip()
+    return None
 
 
 def compose_order_reply(payload: dict, language: Literal["th", "en"]) -> str:
@@ -73,12 +112,13 @@ def compose_order_reply(payload: dict, language: Literal["th", "en"]) -> str:
         order_no = payload.get("order_no")
         if th:
             return (
-                f"ไม่พบออเดอร์หมายเลข {order_no} ในบัญชีของคุณค่ะ "
-                "รบกวนตรวจสอบหมายเลขออเดอร์อีกครั้งนะคะ"
+                f"ไม่พบออเดอร์หมายเลข {order_no} ในรายการที่ยืนยันตัวตนแล้วค่ะ "
+                "หากเป็นออเดอร์ของคุณ รบกวนแจ้งเบอร์โทร 4 ตัวท้ายที่ใช้สั่งซื้อเพื่อยืนยันตัวตนนะคะ"
             )
         return (
-            f"I couldn't find order {order_no} under your account. "
-            "Please double-check the order number."
+            f"I couldn't find order {order_no} among your verified orders. "
+            "If it is yours, please send the last 4 digits of the phone number used for the "
+            "order so I can verify you."
         )
     return _ERROR[language]
 
@@ -117,33 +157,64 @@ class RuleBasedFakeModel(BaseChatModel):
         human_text = last_human.text if last_human is not None else ""
         lang = detect_language(human_text) if last_human is not None else "th"
 
-        match = ORDER_NO_IN_TEXT_RE.search(human_text)
+        t = to_arabic_digits(human_text)
+        found_order = find_order_no(t)
+        phone_text = t
+        if found_order is not None:
+            start, end = found_order[1]
+            phone_text = f"{t[:start]} {t[end:]}"
+        phone = find_phone(phone_text)
+
+        def call(name: str, args: dict) -> list[dict]:
+            return [
+                {"name": name, "args": args, "id": f"fake_{uuid4().hex[:12]}", "type": "tool_call"}
+            ]
+
         reply: str | None = None
         tool_calls: list[dict] = []
         if messages and isinstance(messages[-1], ToolMessage):
-            reply = compose_order_reply(_parse_json(messages[-1].content), lang)
-        elif match:
-            tool_calls = [
-                {
-                    "name": "get_order_status",
-                    "args": {"order_no": f"{match.group(1).upper()}-{match.group(2)}"},
-                    "id": f"fake_{uuid4().hex[:12]}",
-                    "type": "tool_call",
-                }
-            ]
+            payload = _parse_json(messages[-1].content)
+            verified_order = payload.get("order_no")
+            if (
+                payload.get("verified") is True
+                and isinstance(verified_order, str)
+                and verified_order
+            ):
+                tool_calls = call("get_order_status", {"order_no": verified_order})
+            elif payload.get("verified") is False:
+                too_many = payload.get("reason") == "too_many_attempts"
+                reply = (VERIFY_LOCKED if too_many else VERIFY_FAILED)[lang]
+            else:
+                reply = compose_order_reply(payload, lang)
         else:
-            found_payload = None
-            for m in reversed(messages):
-                if isinstance(m, ToolMessage):
-                    payload = _parse_json(m.content)
-                    if payload.get("found") is True:
-                        found_payload = payload
-                        break
-            reply = (
-                compose_order_reply(found_payload, lang)
-                if found_payload is not None
-                else GREETING[lang]
-            )
+            if found_order is not None and phone is not None:
+                tool_calls = call("verify_identity", {"order_no": found_order[0], "phone": phone})
+            elif found_order is not None:
+                tool_calls = call("get_order_status", {"order_no": found_order[0]})
+            elif phone is not None:
+                pending = None
+                for m in reversed(messages):
+                    if isinstance(m, ToolMessage):
+                        p = _parse_json(m.content)
+                        if "found" in p:
+                            if p.get("found") is False and isinstance(p.get("order_no"), str):
+                                pending = normalize_order_no(p["order_no"])
+                            break
+                if pending is not None:
+                    tool_calls = call("verify_identity", {"order_no": pending, "phone": phone})
+            if not tool_calls:
+                found_payload = None
+                for m in reversed(messages):
+                    if isinstance(m, ToolMessage):
+                        p = _parse_json(m.content)
+                        if p.get("found") is True:
+                            found_payload = p
+                            break
+                reply = (
+                    compose_order_reply(found_payload, lang)
+                    if found_payload is not None
+                    else GREETING[lang]
+                )
 
         text = reply or ""
         msg = AIMessage(
